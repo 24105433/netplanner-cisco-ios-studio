@@ -8991,7 +8991,7 @@ line vty 0 4
         // The PDF's example block (group 1, student 1); used only when there is no project yet
         base: { baseIp: '121.21.224.0', baseCidr: 20, ipv6Base: '2001:db1:acad::/64', ipv6StartHex: '1', mode: 'vlsm' },
         scenario: 's1', ispIf: 's0/0/0', password: 'GROUP5CISCO', sshUser: 'admin', sshLogin: 'local', acls: true, v6routing: 'match',
-        hosts: { reg: 60, fin: 30, lab: 120, dt: 25 }
+        hosts: { reg: 6, fin: 6, lab: 6, dt: 6 } // the PDF gives no counts: 6 = a /29, two PCs + gateway + room to grow
       };
     }
 
@@ -9307,6 +9307,7 @@ line vty 0 4
         if (!m) return;
         m.lan.dhcpMode = 'central';
         m.lan.dhcpTargetRouterId = 'r_edge';
+        m.lan.dhcpExcludeCount = 1; // only the gateway (fixed PCs are excluded by name): a /29 has no room for ten
         m.lan.ipv6Mode = l.v6;
         // New ids: the old project is gone. ACL (a) and (b) default to the same seats as the PDF, whatever the PCs are called
         setExamPcs(m.lan, ((o.lans || {})[l.key] || examLanSpec(l, false)).pcs.map(p => ({ id: '', name: p.name, fixed: p.fixed })));
