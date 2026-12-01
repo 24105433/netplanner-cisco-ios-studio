@@ -1119,7 +1119,10 @@
     .exam-lans { grid-column: 1 / -1; }
     .exam-lans .exam-hosts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 12px; align-items: start; }
     .exam-lan { border: 1px solid var(--border); border-radius: 6px; padding: 10px; min-width: 0; }
-    .exam-lan-top { display: grid; grid-template-columns: minmax(0, 1fr) 72px; gap: 8px; margin-bottom: 8px; }
+    .exam-lan-top { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 8px; margin-bottom: 8px; }
+    .exam-lan-place { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-bottom: 8px; }
+    .exam-links { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 8px 12px; }
+    .exam-link { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto minmax(0, 1fr); gap: 6px; align-items: center; }
     .exam-pc { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-bottom: 6px; }
     .exam-working { padding: 8px 10px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-ink); font-size: 14.5px; line-height: 1.6; }
     .exam-working b { font-weight: 700; }
@@ -1346,7 +1349,8 @@
     </nav>
 
     <div class="header-actions">
-      <button id="btnLoadExam" class="btn btn-primary" type="button" title="Loads the exam exactly as in the PDF: Registrar, Finance, Laboratories, Downtown (click twice)">Load exam</button>
+      <button id="btnLoadExam1" class="btn btn-primary" type="button" title="Loads the exam as in paper 1: R1 Registrar, Main Finance, R2 Downtown, R3 Laboratories, password GROUP5CISCO (click twice)">Load paper 1</button>
+      <button id="btnLoadExam2" class="btn btn-primary" type="button" title="Loads the exam as in paper 2: R1 Finance, Main Registrar, R2 Laboratories, R3 Downtown, password CISCOCONNECT (click twice)">Load paper 2</button>
       <button id="btnPrevProject" class="btn" type="button" title="Brings back the project that Load exam replaced" hidden>Previous project</button>
       <button id="btnLoadSample" class="btn btn-cyan" type="button" title="Load pre-configured dual-stack Cebu-Davao lab">
         Sample Lab
@@ -3453,6 +3457,8 @@ line vty 0 4
             router.lans.push(lan);
           } else if (owner.id !== router.id) {
             owner.lans = owner.lans.filter(l => l !== lan); // row was moved to another router
+            // Exam: IPv6 is given per router, so it follows the move (unless set by hand)
+            if (appState.exam && EXAM_V6_OF[router.id] && lan.ipv6Mode === EXAM_V6_OF[owner.id]) lan.ipv6Mode = EXAM_V6_OF[router.id];
             router.lans.push(lan);
           }
           keep.add(req.id);
@@ -5251,7 +5257,7 @@ line vty 0 4
           });
           if (!Array.isArray(lan.dhcpPcs)) {
             // Older exam projects: add the PDF's DHCP PCs (PC1, PC3, PC5), unless the name is taken
-            const el = appState.exam && EXAM_LANS.find(l => lan.vlsmReqId === `v_${l.key}`);
+            const el = appState.exam && EXAM_PAPERS.p1.lans[String(lan.vlsmReqId || '').replace(/^v_/, '')];
             const names = new Set(appState.routers.flatMap(x => (x.lans || []).flatMap(l => (l.pcs || []).map(p => p && p.name))));
             lan.dhcpPcs = el ? el.dhcp.filter(n => !names.has(n)).map(n => ({ id: uid('pc'), name: n })) : [];
           }
@@ -8973,7 +8979,7 @@ line vty 0 4
     const ROUTING_SCENARIOS = {
       s1: {
         label: 'S1 · Edge is the border (default)', links: { r1main: 'eigrp', mainedge: 'eigrp', edger2: 'ripv2', edger3: 'static' }, isp: false,
-        where: 'Edge redistributes everything: RIP into EIGRP, EIGRP into RIP, and its static route to Laboratories (plus connected links) into both.'
+        where: "Edge redistributes everything: RIP into EIGRP, EIGRP into RIP, and its static route to R3's LAN (plus connected links) into both."
       },
       s2: {
         label: 'S2 · S1 plus an ISP router', links: { r1main: 'eigrp', mainedge: 'eigrp', edger2: 'ripv2', edger3: 'static', edgeisp: 'static' }, isp: true,
@@ -8981,28 +8987,86 @@ line vty 0 4
       },
       s3: {
         label: 'S3 · Main is the border', links: { r1main: 'eigrp', mainedge: 'ripv2', edger2: 'ripv2', edger3: 'static' }, isp: false,
-        where: 'Main redistributes EIGRP into RIP and RIP into EIGRP. Edge runs only RIP and puts its static route to Laboratories into RIP.'
+        where: "Main redistributes EIGRP into RIP and RIP into EIGRP. Edge runs only RIP and puts its static route to R3's LAN into RIP."
       },
       s4: {
         label: 'S4 · Static Main–Edge link', links: { r1main: 'eigrp', mainedge: 'static', edger2: 'ripv2', edger3: 'static' }, isp: false,
-        where: "Main has static routes to Edge's side and puts them into EIGRP for R1. Edge has static routes to Registrar and Finance and puts them into RIP for R2. Both use specific routes, never a default pointing at each other, so unknown traffic cannot bounce between them."
+        where: "Main has static routes to Edge's side and puts them into EIGRP for R1. Edge has static routes to the LANs behind Main and R1 and puts them into RIP for R2. Both use specific routes, never a default pointing at each other, so unknown traffic cannot bounce between them."
       }
     };
+    // Rows keep their key (v_reg...) whichever router they sit on, so the ACLs follow the department
     const EXAM_LANS = [
-      { key: 'reg', name: 'Registrar', router: 'r1', v6: 'slaac', pcs: ['PC0'], dhcp: ['PC1'] },
-      { key: 'fin', name: 'Finance-Accounting', router: 'main', v6: 'slaac', pcs: ['PC2'], dhcp: ['PC3'] },
-      { key: 'lab', name: 'Laboratories', router: 'r3', v6: 'stateful', pcs: ['PC4'], dhcp: ['PC5'] },
-      { key: 'dt', name: 'Downtown Campus', router: 'r2', v6: 'stateless', pcs: ['PC8', 'PC9'], dhcp: [] }
+      { key: 'reg', name: 'Registrar' },
+      { key: 'fin', name: 'Finance-Accounting' },
+      { key: 'lab', name: 'Laboratories' },
+      { key: 'dt', name: 'Downtown Campus' }
     ];
+    /** IPv6 method per router, as both papers give it (Main is not listed: SLAAC). */
+    const EXAM_V6_OF = { r_r1: 'slaac', r_main: 'slaac', r_r2: 'stateless', r_r3: 'stateful', r_edge: 'slaac' };
+    /** pcs = named in ACL (a) or (b), so fixed IP; login says which of the two. Ports: [first router, second router]. */
+    const EXAM_PAPERS = {
+      p1: {
+        label: 'Paper 1', password: 'GROUP5CISCO',
+        lans: {
+          reg: { router: 'r1', iface: 'g0/0', pcs: ['PC0'], dhcp: ['PC1'], login: 'telnet' },
+          fin: { router: 'main', iface: 'g0/0', pcs: ['PC2'], dhcp: ['PC3'], login: 'telnet' },
+          lab: { router: 'r3', iface: 'g0/0', pcs: ['PC4'], dhcp: ['PC5'], login: 'telnet' },
+          dt: { router: 'r2', iface: 'g0/0', pcs: ['PC8', 'PC9'], dhcp: [], login: 'ssh' }
+        },
+        links: { r1main: ['g0/1', 'g0/1'], mainedge: ['g0/2', 'g0/0'], edger2: ['g0/1', 'g0/1'], edger3: ['g0/2', 'g0/1'] }
+      },
+      p2: {
+        label: 'Paper 2', password: 'CISCOCONNECT',
+        lans: {
+          reg: { router: 'main', iface: 'g0/1', pcs: ['PC2'], dhcp: ['PC3'], login: 'telnet' },
+          fin: { router: 'r1', iface: 'g0/1', pcs: ['PC0'], dhcp: ['PC1'], login: 'telnet' },
+          lab: { router: 'r2', iface: 'g0/0', pcs: ['PC8', 'PC9'], dhcp: [], login: 'ssh' },
+          dt: { router: 'r3', iface: 'g0/1', pcs: ['PC4'], dhcp: ['PC5'], login: 'telnet' }
+        },
+        links: { r1main: ['g0/0', 'g0/0'], mainedge: ['g0/2', 'g0/2'], edger2: ['g0/0', 'g0/1'], edger3: ['g0/1', 'g0/0'] }
+      }
+    };
+    const EXAM_LINKS = [
+      { key: 'r1main', name: 'WAN R1-Main', a: 'r1', b: 'main' },
+      { key: 'mainedge', name: 'WAN Main-Edge', a: 'main', b: 'edge' },
+      { key: 'edger2', name: 'WAN Edge-R2', a: 'edge', b: 'r2' },
+      { key: 'edger3', name: 'WAN Edge-R3', a: 'edge', b: 'r3' }
+    ];
+    const EXAM_ROUTERS = [['edge', 'Edge', '2911'], ['main', 'Main', '2911'], ['r1', 'R1', EXAM_SMALL_MODEL], ['r2', 'R2', EXAM_SMALL_MODEL], ['r3', 'R3', EXAM_SMALL_MODEL]];
+    const examPaper = o => EXAM_PAPERS[(o || {}).paper] || EXAM_PAPERS.p1;
 
-    function defaultExamOptions() {
+    function defaultExamOptions(paper) {
+      const pk = EXAM_PAPERS[paper] ? paper : 'p1';
       return {
-        // The PDF's example block (group 1, student 1); used only when there is no project yet
-        base: { baseIp: '121.21.224.0', baseCidr: 20, ipv6Base: '2001:db1:acad::/64', ipv6StartHex: '1', mode: 'vlsm' },
-        scenario: 's1', ispIf: 's0/0/0', password: 'GROUP5CISCO', sshUser: 'admin', sshLogin: 'local', acls: true, v6routing: 'match',
-        hosts: { reg: 6, fin: 6, lab: 6, dt: 6 } // the PDF gives no counts: 6 = a /29, two PCs + gateway + room to grow
+        // The PDF's example block (group 1, student 1). The papers give no host counts: CIDR cuts the /20 into equal subnets, one per row
+        base: { baseIp: '121.21.224.0', baseCidr: 20, ipv6Base: '2001:db1:acad::/64', ipv6StartHex: '1', mode: 'flsm', flsmBasis: 'subnets', flsmValue: '' },
+        paper: pk, equalSplit: true,
+        scenario: 's1', ispIf: 's0/0/0', password: EXAM_PAPERS[pk].password, sshUser: 'admin', sshLogin: 'local', acls: true, v6routing: 'match',
+        hosts: { reg: 6, fin: 6, lab: 6, dt: 6 } // used by VLSM only: 6 = a /29, two PCs + gateway + room to grow
       };
     }
+
+    /** Which router and port each LAN and link uses: the live VLSM rows, or the paper's. */
+    function examPlaces(live, o) {
+      const row = k => appState.addressing.vlsmReqs.find(x => x.id === `v_${k}`);
+      const pp = examPaper(o);
+      const places = {};
+      EXAM_LANS.forEach(({ key }) => {
+        const x = live ? row(key) : null;
+        if (live && !x) return;
+        places[key] = x ? { routerId: x.routerId, iface: x.iface } : { routerId: `r_${pp.lans[key].router}`, iface: pp.lans[key].iface };
+      });
+      EXAM_LINKS.forEach(({ key, a, b }) => {
+        const x = live ? row(key) : null;
+        if (live && !x) return;
+        places[key] = x ? { routerId: x.routerId, iface: x.iface, r2Id: x.r2Id, r2If: x.r2If }
+          : { routerId: `r_${a}`, iface: pp.links[key][0], r2Id: `r_${b}`, r2If: pp.links[key][1] };
+      });
+      return places;
+    }
+    const examRouterList = live => live ? appState.routers.filter(x => !x.external).map(x => ({ id: x.id, name: x.hostname, ports: allPorts(x), eth: ethPorts(x) }))
+      : EXAM_ROUTERS.map(([k, name, m]) => ({ id: `r_${k}`, name, ports: [...ROUTER_MODELS[m].eth, ...SERIAL_INTERFACES], eth: ROUTER_MODELS[m].eth }));
+    const optionList = (list, sel) => list.map(([v, t]) => `<option value="${escapeHtml(v)}" ${v === sel ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('');
 
     const EXAM_V6_ROUTING = {
       match: { label: 'Same as IPv4 (ipv6 router eigrp, ipv6 router rip)', why: 'Each link runs the IPv6 twin of its IPv4 protocol: EIGRP for IPv6, RIPng, or ipv6 route on static links. Edge redistributes IPv6 like IPv4.' },
@@ -9126,8 +9190,9 @@ line vty 0 4
     const examLan = key => (getAllLans().find(x => x.lan.vlsmReqId === `v_${key}`) || {}).lan || null;
 
     /** What the panel shows: the live LANs, or the PDF's when the exam is not built yet. */
-    function examLanSpec(l, live) {
-      if (!live) return { name: l.name, pcs: [...l.pcs.map(name => ({ id: '', name, fixed: true })), ...l.dhcp.map(name => ({ id: '', name, fixed: false }))] };
+    function examLanSpec(l, live, o) {
+      const pl = examPaper(o).lans[l.key];
+      if (!live) return { name: l.name, pcs: [...pl.pcs.map(name => ({ id: '', name, fixed: true })), ...pl.dhcp.map(name => ({ id: '', name, fixed: false }))] };
       const row = appState.addressing.vlsmReqs.find(r => r.id === `v_${l.key}`);
       const lan = examLan(l.key);
       return {
@@ -9180,6 +9245,14 @@ line vty 0 4
         }
       });
       const autoNotes = appState.security.rules.filter(x => isExamRule(x) && x.note && x.note === examRuleNote(x));
+      Object.entries(o.places || {}).forEach(([k, w]) => {
+        const row = a.vlsmReqs.find(x => x.id === `v_${k}`);
+        if (!row) return;
+        const was = JSON.stringify(row);
+        Object.assign(row, w);
+        if (JSON.stringify(row) !== was) changes.push(`${row.name} ports`);
+      });
+      delete o.places; // the rows are the master
       const lanEdits = o.lans || {};
       delete o.lans; // the live LANs are the master, not a copy in appState.exam
       EXAM_LANS.forEach(l => {
@@ -9274,28 +9347,26 @@ line vty 0 4
         id: rid(k), hostname: name, model, linkLocal: '', lans: [], loopbacks: [],
         routing: { domain, ipv6Static: true, ripng: false, customStatics: [], stubDefault: true, routerId: '' }
       });
-      st.routers = [
-        mk('edge', 'Edge', '2911', sc.links.mainedge === 'eigrp' ? 'eigrp' : 'ripv2'),
-        mk('main', 'Main', '2911', 'eigrp'),
-        mk('r1', 'R1', EXAM_SMALL_MODEL, 'eigrp'),
-        mk('r2', 'R2', EXAM_SMALL_MODEL, 'ripv2'),
-        mk('r3', 'R3', EXAM_SMALL_MODEL, 'static')
-      ];
+      const domains = { edge: sc.links.mainedge === 'eigrp' ? 'eigrp' : 'ripv2', main: 'eigrp', r1: 'eigrp', r2: 'ripv2', r3: 'static' };
+      const places = Object.assign(examPlaces(false, o), o.places || {});
+      // Places can name a router that only the old project had, or one port twice: then take the paper's
+      const ids = EXAM_ROUTERS.map(x => rid(x[0]));
+      const spots = Object.values(places).flatMap(x => [`${x.routerId} ${x.iface}`, ...(x.r2Id ? [`${x.r2Id} ${x.r2If}`] : [])]);
+      const at = new Set(spots).size < spots.length || Object.values(places).some(x => !ids.includes(x.routerId) || (x.r2Id !== undefined && !ids.includes(x.r2Id)))
+        ? examPlaces(false, o) : places;
+      st.routers = EXAM_ROUTERS.map(([k, name, model]) => mk(k, name, model, domains[k]));
       if (sc.isp) st.routers.push(examIspRouter());
       st.links = [];
       st.security = { mode: 'extended', permitRest: true, naming: 'numbered', aclIds: {}, loginHoles: true, rules: [] };
       Object.assign(st.addressing, defaultExamOptions().base, o.base || {});
-      const lan = l => ({ id: `v_${l.key}`, type: 'lan', name: ((o.lans || {})[l.key] || l).name, hosts: Math.max(1, Number(o.hosts[l.key]) || 1), routerId: rid(l.router), iface: 'g0/0', r2Id: '', r2If: 'g0/0' });
+      const lan = l => ({ id: `v_${l.key}`, type: 'lan', name: ((o.lans || {})[l.key] || l).name, hosts: Math.max(1, Number(o.hosts[l.key]) || 1), routerId: at[l.key].routerId, iface: at[l.key].iface, r2Id: '', r2If: 'g0/0' });
       const wan = (key, name, a, ai, bb, bi) => ({ id: `v_${key}`, type: 'wan', name, hosts: 2, routerId: rid(a), iface: ai, r2Id: rid(bb), r2If: bi });
       st.addressing.vlsmReqs = [
         ...EXAM_LANS.map(lan),
-        wan('r1main', 'WAN R1-Main', 'r1', 'g0/1', 'main', 'g0/1'),
-        wan('mainedge', 'WAN Main-Edge', 'main', 'g0/2', 'edge', 'g0/0'),
-        wan('edger2', 'WAN Edge-R2', 'edge', 'g0/1', 'r2', 'g0/1'),
-        wan('edger3', 'WAN Edge-R3', 'edge', 'g0/2', 'r3', 'g0/1'),
+        ...EXAM_LINKS.map(({ key, name }) => ({ id: `v_${key}`, type: 'wan', name, hosts: 2, routerId: at[key].routerId, iface: at[key].iface, r2Id: at[key].r2Id, r2If: at[key].r2If })),
         ...(sc.isp ? [wan('edgeisp', 'WAN Edge-ISP', 'edge', o.ispIf || 's0/0/0', 'isp', 's0/0/0')] : [])
       ];
-      const pwd = String(o.password || '').trim() || 'GROUP5CISCO';
+      const pwd = String(o.password || '').trim() || examPaper(o).password;
       Object.assign(st.initConfig, {
         enableSecretEnabled: true, enableSecret: pwd, consoleEnabled: true, consolePwd: pwd, vtyPwd: pwd, sshPwd: pwd,
         sshUser: String(o.sshUser || '').trim() || 'admin', vtyMode: 'split', telnetLogin: 'password', sshLogin: o.sshLogin === 'line' ? 'line' : 'local',
@@ -9303,6 +9374,7 @@ line vty 0 4
       });
       st.exam = Object.assign(defaultExamOptions(), o);
       delete st.exam.lans;
+      delete st.exam.places;
       st.checklist = {};
       st.ui.selectedRouterId = rid('edge');
       st.ui.selectedRoutingRouterId = rid('edge');
@@ -9320,11 +9392,12 @@ line vty 0 4
         if (!m) return;
         m.lan.dhcpMode = 'central';
         m.lan.dhcpTargetRouterId = 'r_edge';
-        m.lan.dhcpExcludeCount = 1; // only the gateway (fixed PCs are excluded by name): a /29 has no room for ten
-        m.lan.ipv6Mode = l.v6;
+        m.lan.dhcpExcludeCount = 1; // only the gateway (fixed PCs are excluded by name): a /29 (VLSM) has no room for ten
+        m.lan.ipv6Mode = EXAM_V6_OF[m.router.id] || 'slaac';
+        const seats = examPaper(o).lans[l.key].pcs.length;
         // New ids: the old project is gone. ACL (a) and (b) default to the same seats as the PDF, whatever the PCs are called
-        setExamPcs(m.lan, ((o.lans || {})[l.key] || examLanSpec(l, false)).pcs.map((p, i) => ({ id: '', name: p.name, fixed: i < l.pcs.length })));
-        pcIds[l.key] = lanPcs(m.lan).slice(0, l.pcs.length).map(p => p.id);
+        setExamPcs(m.lan, ((o.lans || {})[l.key] || examLanSpec(l, false, o)).pcs.map((p, i) => ({ id: '', name: p.name, fixed: i < seats })));
+        pcIds[l.key] = lanPcs(m.lan).slice(0, seats).map(p => p.id);
       });
       appState.links.forEach(lk => {
         const key = String(lk.vlsmReqId || '').replace(/^v_/, '');
@@ -9336,8 +9409,8 @@ line vty 0 4
         const L = k => (lanOf(k) || { lan: {} }).lan.id;
         appState.exam = Object.assign(appState.exam || {}, {
           acl: {
-            telnetPcIds: ['reg', 'fin', 'lab'].flatMap(k => pcIds[k] || []),
-            sshPcIds: (pcIds.dt || []).slice(),
+            telnetPcIds: EXAM_LANS.filter(l => examPaper(o).lans[l.key].login === 'telnet').flatMap(l => pcIds[l.key] || []),
+            sshPcIds: EXAM_LANS.filter(l => examPaper(o).lans[l.key].login === 'ssh').flatMap(l => pcIds[l.key] || []),
             sshTargets: ['r_edge', ...(isp ? ['r_isp'] : [])],
             denies: [
               { fromLanId: L('lab'), toLanId: L('reg'), replies: true, label: 'c' },
@@ -9394,12 +9467,15 @@ line vty 0 4
       const upd = mode === 'update';
       const sc = ROUTING_SCENARIOS[o.scenario] || null;
       const open = appState.ui.examPanelOpen !== false;
+      const places = examPlaces(upd, o);
+      const rlist = examRouterList(upd);
+      const flsm = appState.addressing.mode === 'flsm';
       return `
           <div class="exam-head">
             <div class="exam-head-text">
               <h2>Exam setup · CPE 3105 final assessment</h2>
               <p id="exIntro" ${open ? '' : 'hidden'}>${upd
-                ? 'Change anything below, then <b>Update this project</b>: it changes only what you changed and keeps your own routers, LANs, PCs, rules and ticks. <b>Build fresh</b> starts again from the PDF. The addresses come from the base network cards below: change them there and everything follows at once.'
+                ? 'Change anything below, then <b>Update this project</b>: it changes only what you changed and keeps your own routers, LANs, PCs, rules and ticks. <b>Build fresh</b> makes a new project from these values. The addresses come from the base network cards below: change them there and everything follows at once.'
                 : 'This project is not the exam network. <b>Build the exam network</b> uses the base networks typed below (IPv4 Base Network &amp; Mode, IPv6 Planner) and makes Edge, Main, R1, R2, R3 with their LANs, WAN links, DHCP on Edge, IPv6 per LAN, routing and the ACLs. It replaces the open project (save it first if you need it). Everything stays editable.'}</p>
               <p class="exam-summary" id="exSummary" ${open ? 'hidden' : ''}>${examPanelSummary()}</p>
             </div>
@@ -9407,22 +9483,38 @@ line vty 0 4
           </div>
           <div class="exam-body" ${open ? '' : 'hidden'}>
             <fieldset class="exam-set exam-lans">
-              <legend>1 · LANs and PCs (given on the day)</legend>
-              <div class="text-muted" style="font-size:14px;">Type the names from your paper, then <b>${upd ? 'Update this project' : 'Build the exam network'}</b>. A PC ticked in ACL (a) or (b) gets a fixed IP by itself; every other PC uses DHCP. A PC you add shows up in the ACL boxes after the update.</div>
+              <legend>1 · LANs, PCs and ports (given on the day)</legend>
+              <div class="text-muted" style="font-size:14px;">Copy your paper: for each LAN the router and port it hangs on, its name and its PCs. If a department is on another router, <b>move it with the Router box, do not rename it</b>: the ACLs follow the department. Then type each LAN's PC names: a PC keeps its ACL ticks wherever you type its name. IPv6 (SLAAC, DHCPv6) follows the router. Then <b>${upd ? 'Update this project' : 'Build the exam network'}</b>. A PC ticked in ACL (a) or (b) gets a fixed IP by itself; every other PC uses DHCP. A PC you add shows up in the ACL boxes after the update.</div>
               <div class="exam-hosts">
                 ${EXAM_LANS.map(l => {
                   const gone = upd && !appState.addressing.vlsmReqs.some(r => r.id === `v_${l.key}`);
                   const noLan = upd && !examLan(l.key);
-                  const sp = examLanSpec(l, upd);
-                  const owner = upd ? (getAllLans().find(x => x.lan.vlsmReqId === `v_${l.key}`) || {}).router : { hostname: { r1: 'R1', main: 'Main', r2: 'R2', r3: 'R3' }[l.router] };
+                  const sp = examLanSpec(l, upd, o);
+                  const pl = places[l.key] || { routerId: '', iface: 'g0/0' };
+                  const pr = rlist.find(x => x.id === pl.routerId);
                   return `<div class="exam-lan" data-key="${l.key}">
                     <div class="exam-lan-top">
-                      <div class="field-group"><label class="field-label" for="exN_${l.key}">LAN on ${escapeHtml(owner ? owner.hostname : 'no router')}${gone ? ' (removed)' : ''}</label><input type="text" id="exN_${l.key}" value="${escapeHtml(sp.name)}" ${gone ? 'disabled' : ''} /></div>
-                      <div class="field-group"><label class="field-label" for="exH_${l.key}">Hosts</label><input type="text" id="exH_${l.key}" class="mono" inputmode="numeric" value="${escapeHtml(o.hosts[l.key])}" ${gone ? 'disabled' : ''} /></div>
+                      <div class="field-group"><label class="field-label" for="exN_${l.key}">LAN name${gone ? ' (removed)' : ''}</label><input type="text" id="exN_${l.key}" value="${escapeHtml(sp.name)}" ${gone ? 'disabled' : ''} /></div>
+                      <div class="field-group"><label class="field-label" for="exH_${l.key}" ${flsm ? 'title="CIDR (FLSM) gives every LAN an equal subnet. Hosts only counts when you pick VLSM."' : ''}>${flsm ? 'VLSM hosts' : 'Hosts'}</label><input type="text" id="exH_${l.key}" class="mono" inputmode="numeric" value="${escapeHtml(o.hosts[l.key])}" ${gone ? 'disabled' : ''} /></div>
+                    </div>
+                    <div class="exam-lan-place">
+                      <div class="field-group"><label class="field-label" for="exR_${l.key}">Router</label><select id="exR_${l.key}" class="ex-router" ${gone ? 'disabled' : ''}>${pr ? '' : '<option value="">none</option>'}${optionList(rlist.map(x => [x.id, x.name]), pl.routerId)}</select></div>
+                      <div class="field-group"><label class="field-label" for="exP_${l.key}">Port</label><select id="exP_${l.key}" class="mono" ${gone ? 'disabled' : ''}>${optionList((pr ? pr.eth : ETH_INTERFACES).map(x => [x, x]), pl.iface)}</select></div>
                     </div>
                     <div class="exam-pcs">${noLan ? '' : sp.pcs.map(examPcRowHtml).join('')}</div>
                     ${noLan ? '' : '<button type="button" class="btn btn-sm ex-pcadd">+ Add PC</button>'}
                   </div>`;
+                }).join('')}
+              </div>
+              <div class="field-label" style="margin-top:6px;">Router links</div>
+              <div class="exam-links">
+                ${EXAM_LINKS.filter(k => places[k.key]).map(({ key }) => {
+                  const pl = places[key];
+                  const end = (id, port, sfx) => {
+                    const x = rlist.find(y => y.id === id);
+                    return `<span>${escapeHtml(x ? x.name : 'no router')}</span><select id="exL${sfx}_${key}" class="mono" aria-label="Port of ${escapeHtml(x ? x.name : 'no router')} on this link" ${x ? '' : 'disabled'}>${optionList((x ? x.ports : [port]).map(y => [y, y]), port)}</select>`;
+                  };
+                  return `<div class="exam-link">${end(pl.routerId, pl.iface, 'A')}<span aria-hidden="true">↔</span>${end(pl.r2Id, pl.r2If, 'B')}</div>`;
                 }).join('')}
               </div>
             </fieldset>
@@ -9564,11 +9656,61 @@ line vty 0 4
         fromLanId: row.querySelector('.ex-dfrom').value, toLanId: row.querySelector('.ex-dto').value,
         replies: row.querySelector('.ex-drep').checked, label: row.dataset.label || ''
       }));
+      const readPlaces = () => {
+        const out = {};
+        const el = id => dlg.querySelector(`#${id}`);
+        EXAM_LANS.forEach(({ key }) => { if (!el(`exR_${key}`).disabled && val(`exR_${key}`)) out[key] = { routerId: val(`exR_${key}`), iface: val(`exP_${key}`) }; });
+        const places = examPlaces(mode === 'update', o);
+        EXAM_LINKS.forEach(({ key }) => {
+          if (el(`exLA_${key}`)) out[key] = Object.assign(places[key], { iface: val(`exLA_${key}`), r2If: val(`exLB_${key}`) });
+        });
+        return out;
+      };
+      /** Two things on one router port: a message, or blank. */
+      const portClash = cur => {
+        const taken = new Map();
+        const list = [];
+        EXAM_LANS.forEach(({ key }) => { const x = cur.places[key]; if (x) list.push([x.routerId, x.iface, cur.lans[key].name || key]); });
+        EXAM_LINKS.forEach(({ key, name }) => { const x = cur.places[key]; if (x) list.push([x.routerId, x.iface, name], [x.r2Id, x.r2If, name]); });
+        const sc = ROUTING_SCENARIOS[cur.scenario];
+        if (sc ? sc.isp : !!getRouterById('r_isp')) list.push(['r_edge', cur.ispIf, 'WAN Edge-ISP']);
+        if (mode === 'update') {
+          // Rows, LANs and links the panel does not show
+          appState.addressing.vlsmReqs.filter(x => !cur.places[x.id.replace(/^v_/, '')] && x.id !== 'v_edgeisp')
+            .forEach(x => { list.push([x.routerId, x.iface, x.name]); if (getReqType(x) === 'wan') list.push([x.r2Id, x.r2If, x.name]); });
+          appState.routers.forEach(x => x.lans.forEach(l => { if (!l.vlsmReqId) list.push([x.id, l.iface, l.name]); }));
+          appState.links.forEach(l => { if (!l.vlsmReqId) list.push([l.r1Id, l.r1If, 'a WAN link'], [l.r2Id, l.r2If, 'a WAN link']); });
+        }
+        const names = new Map(examRouterList(mode === 'update').map(x => [x.id, x.name]));
+        for (const [id, port, what] of list) {
+          if (!names.has(id)) continue;
+          const k = `${id} ${port}`;
+          if (taken.has(k)) return `${names.get(id)} ${port} is used twice: ${taken.get(k)} and ${what}.`;
+          taken.set(k, what);
+        }
+        return '';
+      };
+      dlg.querySelectorAll('.ex-router').forEach(sel => sel.addEventListener('change', () => {
+        const port = dlg.querySelector(`#${sel.id.replace('exR_', 'exP_')}`);
+        const x = examRouterList(mode === 'update').find(y => y.id === sel.value);
+        // This router's ports; pick the one its other LAN cards and links leave free, if any
+        const busy = new Set();
+        const pl = readPlaces();
+        Object.entries(pl).forEach(([k, w]) => {
+          if (sel.id !== `exR_${k}`) busy.add(`${w.routerId} ${w.iface}`);
+          if (w.r2Id) busy.add(`${w.r2Id} ${w.r2If}`);
+        });
+        const eth = x ? x.eth : ETH_INTERFACES;
+        // A swap is usual: with no port free, take the one the other LAN still has
+        const lanPort = EXAM_LANS.map(l => pl[l.key] && `exR_${l.key}` !== sel.id && pl[l.key].routerId === sel.value ? pl[l.key].iface : '').find(Boolean);
+        port.innerHTML = optionList(eth.map(p => [p, p]), eth.find(p => !busy.has(`${sel.value} ${p}`)) || lanPort || eth[0]);
+      }));
       const read = () => ({
         scenario: val('exScenario'), ispIf: val('exIspIf'), v6routing: val('exV6'),
         password: val('exPwd'), sshUser: val('exUser'), sshLogin: val('exSshLogin'), acls: dlg.querySelector('#exAcls').checked,
         hosts: Object.fromEntries(EXAM_LANS.map(l => [l.key, val(`exH_${l.key}`)])),
         lans: Object.fromEntries(EXAM_LANS.map(l => [l.key, { name: cleanName(val(`exN_${l.key}`)), pcs: readPcs(l.key) }])),
+        places: readPlaces(),
         ...(mode === 'update' ? { acl: { telnetPcIds: ticked('ex-telnet'), sshPcIds: ticked('ex-ssh'), sshTargets: ticked('ex-sshr'), denies: readDenies() } } : {})
       });
       const wireDenies = () => {
@@ -9622,6 +9764,13 @@ line vty 0 4
       });
       const checked = () => {
         const cur = read();
+        if (mode === 'update') {
+          // A known PC name typed in another box is that same PC, moved: its ACL ticks go with it
+          const byName = new Map(EXAM_LANS.flatMap(l => examLanSpec(l, true, o).pcs).map(p => [p.name.toLowerCase(), p.id]));
+          const rows = Object.values(cur.lans).flatMap(l => l.pcs);
+          const taken = new Set(rows.map(p => byName.get(p.name.toLowerCase())).filter(Boolean));
+          rows.forEach(p => { p.id = byName.get(p.name.toLowerCase()) || (taken.has(p.id) ? '' : p.id); });
+        }
         if (cur.acl && cur.acls) {
           const need = new Set([...cur.acl.telnetPcIds, ...cur.acl.sshPcIds,
             ...appState.security.rules.filter(x => !isExamRule(x)).flatMap(x => [x.srcPcId, x.dstPcId]),
@@ -9634,7 +9783,7 @@ line vty 0 4
         const pcVals = lanVals.flatMap(x => x.pcs);
         const dup = list => list.find((x, i) => list.findIndex(y => y.toLowerCase() === x.toLowerCase()) !== i);
         const fixedIds = new Set(pcVals.filter(p => p.fixed).map(p => p.id));
-        const shown = new Set(EXAM_LANS.flatMap(l => examLanSpec(l, mode === 'update').pcs.map(p => p.id)));
+        const shown = new Set(EXAM_LANS.flatMap(l => examLanSpec(l, mode === 'update', o).pcs.map(p => p.id)));
         const lost = cur.acl && cur.acls ? [...cur.acl.telnetPcIds, ...cur.acl.sshPcIds].find(id => shown.has(id) && !fixedIds.has(id)) : '';
         const nameBad = lanVals.some(x => !x.name) ? 'Every LAN needs a name.'
           : pcVals.some(p => !p.name) ? 'Every PC needs a name.'
@@ -9643,6 +9792,7 @@ line vty 0 4
           : lost ? `${(findPc(lost) || {}).name || 'A PC'} is ticked in ACL (a) or (b), so it cannot be removed. Untick it there first.` : '';
         const bad = nameBad ? nameBad : !currentAddressBase() ? 'Fix the IPv4 base network first (Planner tab, IPv4 Base Network).'
           : EXAM_LANS.some(l => live(l) && (!/^\d+$/.test(cur.hosts[l.key]) || Number(cur.hosts[l.key]) < 1 || Number(cur.hosts[l.key]) > 2000)) ? 'Each LAN needs a host count from 1 to 2000.'
+          : portClash(cur) ? portClash(cur)
           : !cur.password ? 'Type the exam password.'
           : cur.acl && cur.acls && cur.acl.denies.some(d => d.fromLanId === d.toLanId) ? 'A denied pair needs two different LANs.' : '';
         if (bad) { err.textContent = bad; err.hidden = false; return null; }
@@ -9651,6 +9801,7 @@ line vty 0 4
       };
       const build = cur => {
         cur.base = currentAddressBase();
+        cur.paper = o.paper;
         if (!ROUTING_SCENARIOS[cur.scenario]) cur.scenario = ROUTING_SCENARIOS[(appState.exam || {}).scenario] ? appState.exam.scenario : 's1';
         examPanelDirty = false;
         applyExamPreset(cur);
@@ -10853,17 +11004,18 @@ line vty 0 4
       showPrevButton();
       return true;
     }
-    function loadExamAsInPdf() {
+    function loadExamAsInPdf(paper) {
       const kept = keepPrev(appState);
-      applyExamPreset(defaultExamOptions());
+      applyExamPreset(defaultExamOptions(paper));
       appState.ui.examPanelOpen = true;
       switchMainTab('addressing');
       renderExamPanel(true);
-      showToast(kept ? 'Exam loaded as in the PDF. "Previous project" brings the old one back.' : 'Exam loaded as in the PDF.');
+      showToast(`Exam loaded as in ${EXAM_PAPERS[paper].label.toLowerCase()}.${kept ? ' "Previous project" brings the old one back.' : ''}`);
     }
     function wireExamButtons() {
-      const btn = document.getElementById('btnLoadExam');
-      const disarm = () => { btn.dataset.armed = ''; btn.textContent = 'Load exam'; };
+      ['1', '2'].forEach(n => {
+      const btn = document.getElementById(`btnLoadExam${n}`);
+      const disarm = () => { btn.dataset.armed = ''; btn.textContent = `Load paper ${n}`; };
       btn.addEventListener('click', () => {
         if (btn.dataset.armed !== '1') {
           btn.dataset.armed = '1';
@@ -10872,7 +11024,8 @@ line vty 0 4
           return;
         }
         disarm();
-        loadExamAsInPdf();
+        loadExamAsInPdf(`p${n}`);
+      });
       });
       document.getElementById('btnPrevProject').addEventListener('click', () => {
         const prev = readPrev();
@@ -10897,16 +11050,19 @@ line vty 0 4
       showPrevButton();
     }
 
-    /** A saved exam that still has the first version's sample counts (60/30/120/25) moves to /29 LANs; typed counts stay. */
+    /** A saved exam that still has the sample counts (60/30/120/25, then 6 each) moves once to the equal CIDR split; typed counts stay. */
     function upgradeOldExamSizes(st) {
       try {
-        const old = { reg: 60, fin: 30, lab: 120, dt: 25 };
-        const rows = Object.keys(old).map(k => st.addressing.vlsmReqs.find(x => x.id === `v_${k}`));
-        if (!st.exam || rows.some((x, i) => !x || Number(x.hosts) !== Object.values(old)[i])) return false;
+        if (!st.exam || st.exam.equalSplit) return false;
+        const keys = ['reg', 'fin', 'lab', 'dt'];
+        const rows = keys.map(k => st.addressing.vlsmReqs.find(x => x.id === `v_${k}`));
+        const same = list => rows.every((x, i) => x && Number(x.hosts) === list[i]);
+        if (st.addressing.mode !== 'vlsm' || !(same([60, 30, 120, 25]) || same([6, 6, 6, 6]))) return false;
         keepPrev(st);
-        const now = defaultExamOptions().hosts;
-        rows.forEach((x, i) => { x.hosts = now[Object.keys(old)[i]]; });
-        st.exam.hosts = Object.assign({}, now);
+        const now = defaultExamOptions();
+        rows.forEach((x, i) => { x.hosts = now.hosts[keys[i]]; });
+        Object.assign(st.addressing, { mode: 'flsm', flsmBasis: 'subnets', flsmValue: '' });
+        st.exam.hosts = Object.assign({}, now.hosts);
         st.routers.forEach(x => (x.lans || []).forEach(l => { if (/^v_(reg|fin|lab|dt)$/.test(l.vlsmReqId) && Number(l.dhcpExcludeCount) === 10) l.dhcpExcludeCount = 1; }));
         return true;
       } catch (e) { return false; }
@@ -10926,7 +11082,7 @@ line vty 0 4
           refreshAddressingUI();
           switchMainTab(['topology', 'diagram', 'checklist'].includes(appState.activeTab) ? appState.activeTab : 'addressing');
           renderTopologyWorkspace();
-          showToast(oldSizes ? 'Your saved exam now uses /29 LANs (it still had the old sample host counts)' : 'Restored your last project from this browser');
+          showToast(oldSizes ? 'Your saved exam now uses the equal CIDR split (it still had the sample host counts)' : 'Restored your last project from this browser');
           return;
         } catch (err) {
           appState = fallback; // unreadable: start from the exam instead
