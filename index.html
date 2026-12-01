@@ -1346,6 +1346,8 @@
     </nav>
 
     <div class="header-actions">
+      <button id="btnLoadExam" class="btn btn-primary" type="button" title="Loads the exam exactly as in the PDF: Registrar, Finance, Laboratories, Downtown (click twice)">Load exam</button>
+      <button id="btnPrevProject" class="btn" type="button" title="Brings back the project that Load exam replaced" hidden>Previous project</button>
       <button id="btnLoadSample" class="btn btn-cyan" type="button" title="Load pre-configured dual-stack Cebu-Davao lab">
         Sample Lab
       </button>
@@ -10817,9 +10819,69 @@ line vty 0 4
       } catch (e) { return null; }
     }
 
+    /* ---- The project that loading the exam replaced, kept so nothing is lost ---- */
+    const PREV_KEY = 'netplanner.previous.v1';
+    function readPrev() {
+      try { return JSON.parse(localStorage.getItem(PREV_KEY)); } catch (e) { return null; }
+    }
+    function showPrevButton() {
+      document.getElementById('btnPrevProject').style.display = readPrev() ? '' : 'none';
+    }
+    function keepPrev(project) {
+      try { localStorage.setItem(PREV_KEY, JSON.stringify(project)); } catch (e) { return false; }
+      showPrevButton();
+      return true;
+    }
+    function loadExamAsInPdf() {
+      const kept = keepPrev(appState);
+      applyExamPreset(defaultExamOptions());
+      appState.ui.examPanelOpen = true;
+      switchMainTab('addressing');
+      renderExamPanel(true);
+      showToast(kept ? 'Exam loaded as in the PDF. "Previous project" brings the old one back.' : 'Exam loaded as in the PDF.');
+    }
+    function wireExamButtons() {
+      const btn = document.getElementById('btnLoadExam');
+      const disarm = () => { btn.dataset.armed = ''; btn.textContent = 'Load exam'; };
+      btn.addEventListener('click', () => {
+        if (btn.dataset.armed !== '1') {
+          btn.dataset.armed = '1';
+          btn.textContent = 'Click again to load';
+          setTimeout(disarm, 4000);
+          return;
+        }
+        disarm();
+        loadExamAsInPdf();
+      });
+      document.getElementById('btnPrevProject').addEventListener('click', () => {
+        const prev = readPrev();
+        if (!prev) return;
+        const cur = appState;
+        try {
+          appState = prev;
+          normalizeState();
+          refreshAddressingUI();
+          switchMainTab('addressing');
+          renderExamPanel(true);
+          renderTopologyWorkspace();
+          keepPrev(cur); // clicking again swaps back
+          showToast('Previous project is back. Click again to swap.');
+        } catch (err) {
+          appState = cur;
+          refreshAddressingUI();
+          showToast('The previous project could not be read');
+        }
+      });
+      document.getElementById('btnPrevProject').hidden = false;
+      showPrevButton();
+    }
+
     function startupProject() {
+      wireExamButtons();
       const saved = readAutosave();
-      if (saved) {
+      // The page opens on the exam: another saved project (Sample Lab, old lab) moves to Previous project
+      const keepSaved = saved && (saved.exam || !keepPrev(saved));
+      if (keepSaved) {
         const fallback = appState;
         try {
           appState = saved;
