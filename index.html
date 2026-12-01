@@ -3994,6 +3994,8 @@ line vty 0 4
     }
 
     function buildRedistributeCmd(target, source, v6) {
+      // IOS needs no seed metric for static routes going into EIGRP or RIP (OSPF still needs its subnets keyword)
+      if (source === 'static' && !v6 && (target === 'eigrp' || target === 'ripv2')) return 'redistribute static';
       return `redistribute ${redistToken(source, v6)} ${(v6 ? SEED_METRIC_V6 : SEED_METRIC)[target] || ''}`.trim();
     }
 
