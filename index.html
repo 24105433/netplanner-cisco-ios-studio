@@ -1116,6 +1116,11 @@
     .exam-deny-word { color: var(--rose-ink); font-weight: 600; font-size: 14px; }
     #exAddDeny { margin: 8px 0 6px; align-self: flex-start; }
     .exam-hosts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 6px 12px; }
+    .exam-lans { grid-column: 1 / -1; }
+    .exam-lans .exam-hosts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 12px; align-items: start; }
+    .exam-lan { border: 1px solid var(--border); border-radius: 6px; padding: 10px; min-width: 0; }
+    .exam-lan-top { display: grid; grid-template-columns: minmax(0, 1fr) 72px; gap: 8px; margin-bottom: 8px; }
+    .exam-pc { display: grid; grid-template-columns: minmax(0, 1fr) 106px auto; gap: 6px; margin-bottom: 6px; }
     .exam-working { padding: 8px 10px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-ink); font-size: 14.5px; line-height: 1.6; }
     .exam-working b { font-weight: 700; }
     .exam-bad, .exam-err { color: var(--rose); font-weight: 600; }
@@ -2524,6 +2529,7 @@ line vty 0 4
           vtyMode: 'both', // 'telnet' | 'ssh' | 'both' | 'split' (Telnet on vty 0 4, SSH on vty 5 15) | 'none'
           vtyPwd: 'cisco',
           vtyLast: '4',            // line vty 0 4 or line vty 0 15
+          sshLogin: 'local',       // SSH on vty 5 15 (split mode): 'local' (username + secret) | 'line' (line password)
           telnetLogin: 'password', // Telnet only: 'password' (line password) | 'local' (username + secret)
           domainName: 'lab.local',
           sshUser: 'admin',
@@ -3007,8 +3013,8 @@ line vty 0 4
         const v6 = ds && lan.ipv6Prefix ? `${v6mode[lan.ipv6Mode] || lan.ipv6Mode}, ${lan.ipv6Prefix}` : '';
         lanPcs(lan).forEach(pc => rows.push({ device: String(pc.name || 'PC'), iface: 'NIC', ipv4: pcIp(lan, pc), mask: lan.mask,
           gw: lan.gatewayIp, ipv6: v6, ll, kind: 'pc', lan: lan.name }));
-        rows.push({ device: `Other PCs, ${lan.name}`, iface: 'NIC', ipv4: lan.dhcpMode === 'none' ? 'static (pick a free host)' : 'DHCP', mask: lan.mask,
-          gw: lan.gatewayIp, ipv6: v6, ll, kind: 'dhcp' });
+        (lanDhcpPcs(lan).length ? lanDhcpPcs(lan).map(p => p.name) : [`Other PCs, ${lan.name}`]).forEach(device => rows.push({ device, iface: 'NIC', ipv4: lan.dhcpMode === 'none' ? 'static (pick a free host)' : 'DHCP', mask: lan.mask,
+          gw: lan.gatewayIp, ipv6: v6, ll, kind: 'dhcp' }));
       });
       return rows;
     }
@@ -3753,6 +3759,11 @@ line vty 0 4
     function pcIp(lan, pc) {
       return String(pc.ip || '').trim() || pcAutoIp(lan, pc);
     }
+    /** Named PCs that use DHCP: labels only (addressing table, diagram), no IP of their own. */
+    function lanDhcpPcs(lan) {
+      if (!Array.isArray(lan.dhcpPcs)) lan.dhcpPcs = [];
+      return lan.dhcpPcs;
+    }
     function getAllPcs() {
       const list = [];
       getAllLans().forEach(({ router, lan }) => lanPcs(lan).forEach(pc => {
@@ -3778,7 +3789,7 @@ line vty 0 4
       return '';
     }
     function nextPcName() {
-      const used = new Set(getAllPcs().map(x => x.name.toLowerCase()));
+      const used = new Set([...getAllPcs().map(x => x.name), ...getAllLans().flatMap(x => lanDhcpPcs(x.lan).map(p => p.name))].map(n => String(n).toLowerCase()));
       let n = 0;
       while (used.has(`pc${n}`)) n++;
       return `PC${n}`;
@@ -5194,6 +5205,7 @@ line vty 0 4
       if (!['telnet', 'ssh', 'both', 'split', 'none'].includes(icn.vtyMode)) icn.vtyMode = 'both';
       if (icn.vtyLast !== '15') icn.vtyLast = '4';
       if (icn.telnetLogin !== 'local') icn.telnetLogin = 'password';
+      if (icn.sshLogin !== 'line') icn.sshLogin = 'local';
       if (!['1024', '2048', '4096'].includes(String(icn.rsaModulus))) icn.rsaModulus = '1024';
       icn.rsaModulus = String(icn.rsaModulus);
       ['clockRate', 'dhcpDomain', 'dhcpLease', 'ospfPid', 'ospfArea', 'eigrpAs', 'ripngName'].forEach(k => { icn[k] = clean(icn[k]); });
@@ -5226,6 +5238,14 @@ line vty 0 4
             p.name = clean(p.name) || 'PC';
             p.ip = clean(p.ip);
           });
+          if (!Array.isArray(lan.dhcpPcs)) {
+            // Older exam projects: add the PDF's DHCP PCs (PC1, PC3, PC5), unless the name is taken
+            const el = appState.exam && EXAM_LANS.find(l => lan.vlsmReqId === `v_${l.key}`);
+            const names = new Set(appState.routers.flatMap(x => (x.lans || []).flatMap(l => (l.pcs || []).map(p => p && p.name))));
+            lan.dhcpPcs = el ? el.dhcp.filter(n => !names.has(n)).map(n => ({ id: uid('pc'), name: n })) : [];
+          }
+          lan.dhcpPcs = lan.dhcpPcs.filter(p => p && typeof p === 'object');
+          lan.dhcpPcs.forEach(p => { if (!p.id) p.id = uid('pc'); p.name = clean(p.name) || 'PC'; });
           if (!lan.name) lan.name = `${r.hostname} LAN`;
         });
         if (!Array.isArray(r.loopbacks)) r.loopbacks = [];
@@ -5404,7 +5424,7 @@ line vty 0 4
         initial.push(` transport input telnet`);
         initial.push(` exit`);
         initial.push(`line vty 5 15`);
-        initial.push(` login local`);
+        (ic.sshLogin === 'line' ? [` password ${ic.vtyPwd.trim() || 'cisco'}`, ` login`] : [` login local`]).forEach(l => initial.push(l));
         initial.push(` transport input ssh`);
       } else {
       initial.push(`line vty ${vtyRange}`);
@@ -5427,7 +5447,7 @@ line vty 0 4
       }
       initial.push(` exit`);
       if (ic.vtyMode === 'telnet') note('Telnet sends passwords as plain text. Use SSH outside a lab.');
-      if (ic.vtyMode === 'split') note('Telnet on vty 0 4 sends the password as plain text; SSH on vty 5 15 is encrypted. Test both: telnet <IP> asks for the line password, ssh -l <user> <IP> asks for the username secret.');
+      if (ic.vtyMode === 'split') note(`Telnet on vty 0 4 sends the password as plain text; SSH on vty 5 15 is encrypted. Test both: telnet <IP> asks for the line password, ssh -l <user> <IP> asks for the ${ic.sshLogin === 'line' ? 'line password (any username)' : 'username secret'}.`);
 
       // ---- SECTION 2: INTERFACES ----
       const interfaces = [];
@@ -6568,7 +6588,14 @@ line vty 0 4
             <div class="text-muted" style="font-size:13.5px;">Nobody can log in over the network. Only the console works.</div>
           ` : `
             <div class="item-box" style="margin-top:4px;">
-              <div class="field-label" style="color:var(--cyan);">SSH Setup${ic.vtyMode === 'split' ? ' (line vty 5 15, always login local)' : ''}</div>
+              <div class="field-label" style="color:var(--cyan);">SSH Setup${ic.vtyMode === 'split' ? ' (line vty 5 15)' : ''}</div>
+              ${ic.vtyMode === 'split' ? `<div class="field-group">
+                <label class="field-label" for="icSshLogin">SSH login</label>
+                <select id="icSshLogin">
+                  <option value="local" ${ic.sshLogin !== 'line' ? 'selected' : ''}>Username and secret (login local), safest</option>
+                  <option value="line" ${ic.sshLogin === 'line' ? 'selected' : ''}>Line password (password + login)</option>
+                </select>
+              </div>` : ''}
               <div class="field-group">
                 <label class="field-label">IP Domain Name (needed for the RSA keys)</label>
                 <input type="text" id="icDomainName" class="mono" value="${escapeHtml(ic.domainName)}" placeholder="lab.local" />
@@ -6664,6 +6691,7 @@ line vty 0 4
       bind('icVtyMode', 'vtyMode', 'value', true);
       bind('icVtyLast', 'vtyLast');
       bind('icTelnetLogin', 'telnetLogin', 'value', true);
+      bind('icSshLogin', 'sshLogin', 'value', true);
       bind('icVtyPwd', 'vtyPwd');
       bind('icDomainName', 'domainName');
       bind('icSshUser', 'sshUser');
@@ -8950,17 +8978,17 @@ line vty 0 4
       }
     };
     const EXAM_LANS = [
-      { key: 'reg', name: 'Registrar', router: 'r1', v6: 'slaac', pcs: ['PC0'], hint: 'PC0, PC1' },
-      { key: 'fin', name: 'Finance-Accounting', router: 'main', v6: 'slaac', pcs: ['PC2'], hint: 'PC2, PC3' },
-      { key: 'lab', name: 'Laboratories', router: 'r3', v6: 'stateful', pcs: ['PC4'], hint: 'PC4, PC5' },
-      { key: 'dt', name: 'Downtown Campus', router: 'r2', v6: 'stateless', pcs: ['PC8', 'PC9'], hint: 'PC8, PC9' }
+      { key: 'reg', name: 'Registrar', router: 'r1', v6: 'slaac', pcs: ['PC0'], dhcp: ['PC1'] },
+      { key: 'fin', name: 'Finance-Accounting', router: 'main', v6: 'slaac', pcs: ['PC2'], dhcp: ['PC3'] },
+      { key: 'lab', name: 'Laboratories', router: 'r3', v6: 'stateful', pcs: ['PC4'], dhcp: ['PC5'] },
+      { key: 'dt', name: 'Downtown Campus', router: 'r2', v6: 'stateless', pcs: ['PC8', 'PC9'], dhcp: [] }
     ];
 
     function defaultExamOptions() {
       return {
         // The PDF's example block (group 1, student 1); used only when there is no project yet
         base: { baseIp: '121.21.224.0', baseCidr: 20, ipv6Base: '2001:db1:acad::/64', ipv6StartHex: '1', mode: 'vlsm' },
-        scenario: 's1', ispIf: 's0/0/0', password: 'GROUP5CISCO', sshUser: 'admin', acls: true, v6routing: 'match',
+        scenario: 's1', ispIf: 's0/0/0', password: 'GROUP5CISCO', sshUser: 'admin', sshLogin: 'local', acls: true, v6routing: 'match',
         hosts: { reg: 60, fin: 30, lab: 120, dt: 25 }
       };
     }
@@ -9083,6 +9111,43 @@ line vty 0 4
       });
     }
 
+    /* ---- LAN and PC names typed in the exam panel: o.lans[key] = { name, pcs: [{ id, name, fixed }] } ---- */
+    const examLan = key => (getAllLans().find(x => x.lan.vlsmReqId === `v_${key}`) || {}).lan || null;
+
+    /** What the panel shows: the live LANs, or the PDF's when the exam is not built yet. */
+    function examLanSpec(l, live) {
+      if (!live) return { name: l.name, pcs: [...l.pcs.map(name => ({ id: '', name, fixed: true })), ...l.dhcp.map(name => ({ id: '', name, fixed: false }))] };
+      const row = appState.addressing.vlsmReqs.find(r => r.id === `v_${l.key}`);
+      const lan = examLan(l.key);
+      return {
+        name: (row && row.name) || (lan && lan.name) || l.name,
+        pcs: lan ? [...lanPcs(lan).map(p => ({ id: p.id, name: p.name, fixed: true })), ...lanDhcpPcs(lan).map(p => ({ id: p.id, name: p.name, fixed: false }))] : []
+      };
+    }
+
+    /** Writes one LAN's PCs; a PC keeps its id (ACL rules point at it) and any typed IP. */
+    function setExamPcs(lan, list) {
+      const old = new Map(lanPcs(lan).map(p => [p.id, p]));
+      lan.pcs = list.filter(p => p.fixed).map(p => Object.assign({ ip: '' }, old.get(p.id), { id: p.id || uid('pc'), name: p.name }));
+      lan.dhcpPcs = list.filter(p => !p.fixed).map(p => ({ id: p.id || uid('pc'), name: p.name }));
+    }
+
+    /** The note the preset writes on an exam rule, with today's names (blank = not a preset-shaped rule). */
+    function examRuleNote(r) {
+      const lanName = id => (getAllLans().find(x => x.lan.id === id) || { lan: { name: '?' } }).lan.name;
+      if (r.srcType === 'pc') return `${r.loginLines === 'ssh' ? '(b) SSH' : '(a) Telnet'}: ${(findPc(r.srcPcId) || {}).name || 'PC'}`;
+      const label = (String(r.note).match(/^\([a-d]\) /) || [''])[0];
+      return r.srcType === 'lan' && r.dstType === 'lan' ? `${label}${lanName(r.srcLanId)} denied to ${lanName(r.dstLanId)}` : '';
+    }
+
+    function examPcRowHtml(p) {
+      return `<div class="exam-pc" data-pcid="${escapeHtml(p.id)}">
+          <input type="text" class="ex-pcname mono" value="${escapeHtml(p.name)}" aria-label="PC name" />
+          <select class="ex-pcmode" aria-label="How this PC gets its IPv4 address"><option value="fixed" ${p.fixed ? 'selected' : ''}>Fixed IP</option><option value="dhcp" ${p.fixed ? '' : 'selected'}>DHCP</option></select>
+          <button type="button" class="btn btn-sm ex-pcdel" aria-label="Remove ${escapeHtml(p.name)}">✕</button>
+        </div>`;
+    }
+
     /**
      * Applies changed exam settings to the open project in place: numbers, host counts, passwords,
      * routing scenario and the ISP. Added routers, LANs, PCs, rules and checklist ticks are kept.
@@ -9099,11 +9164,32 @@ line vty 0 4
           changes.push(`${l.name} ${row.hosts} hosts`);
         }
       });
+      const autoNotes = appState.security.rules.filter(x => isExamRule(x) && x.note && x.note === examRuleNote(x));
+      const lanEdits = o.lans || {};
+      delete o.lans; // the live LANs are the master, not a copy in appState.exam
+      EXAM_LANS.forEach(l => {
+        const want = lanEdits[l.key];
+        const row = a.vlsmReqs.find(x => x.id === `v_${l.key}`);
+        if (!want || !row) return;
+        const now = examLanSpec(l, true);
+        const lan = examLan(l.key);
+        if (want.name !== now.name) {
+          row.name = want.name;
+          if (lan) lan.name = want.name;
+          changes.push(`${now.name} is now ${want.name}`);
+        }
+        if (lan && JSON.stringify(want.pcs) !== JSON.stringify(now.pcs)) {
+          setExamPcs(lan, want.pcs);
+          changes.push(`PCs in ${want.name}`);
+        }
+      });
+      autoNotes.forEach(x => { x.note = examRuleNote(x); });
       if (o.password !== prev.password) {
         Object.assign(ic, { enableSecret: o.password, consolePwd: o.password, vtyPwd: o.password, sshPwd: o.password });
         changes.push('password');
       }
       if (o.sshUser !== prev.sshUser) { ic.sshUser = o.sshUser; changes.push('SSH username'); }
+      if (o.sshLogin && o.sshLogin !== ic.sshLogin) { ic.sshLogin = o.sshLogin; changes.push('SSH login'); }
 
       const sc = ROUTING_SCENARIOS[o.scenario];
       const applyScenario = sc && !scenarioMatches(o.scenario);
@@ -9184,7 +9270,7 @@ line vty 0 4
       st.links = [];
       st.security = { mode: 'extended', permitRest: true, naming: 'numbered', aclIds: {}, loginHoles: true, rules: [] };
       Object.assign(st.addressing, defaultExamOptions().base, o.base || {});
-      const lan = l => ({ id: `v_${l.key}`, type: 'lan', name: l.name, hosts: Math.max(1, Number(o.hosts[l.key]) || 1), routerId: rid(l.router), iface: 'g0/0', r2Id: '', r2If: 'g0/0' });
+      const lan = l => ({ id: `v_${l.key}`, type: 'lan', name: ((o.lans || {})[l.key] || l).name, hosts: Math.max(1, Number(o.hosts[l.key]) || 1), routerId: rid(l.router), iface: 'g0/0', r2Id: '', r2If: 'g0/0' });
       const wan = (key, name, a, ai, bb, bi) => ({ id: `v_${key}`, type: 'wan', name, hosts: 2, routerId: rid(a), iface: ai, r2Id: rid(bb), r2If: bi });
       st.addressing.vlsmReqs = [
         ...EXAM_LANS.map(lan),
@@ -9197,10 +9283,11 @@ line vty 0 4
       const pwd = String(o.password || '').trim() || 'GROUP5CISCO';
       Object.assign(st.initConfig, {
         enableSecretEnabled: true, enableSecret: pwd, consoleEnabled: true, consolePwd: pwd, vtyPwd: pwd, sshPwd: pwd,
-        sshUser: String(o.sshUser || '').trim() || 'admin', vtyMode: 'split', telnetLogin: 'password',
+        sshUser: String(o.sshUser || '').trim() || 'admin', vtyMode: 'split', telnetLogin: 'password', sshLogin: o.sshLogin === 'line' ? 'line' : 'local',
         dualStack: true, ipv6Routing: EXAM_V6_ROUTING[o.v6routing] ? o.v6routing : 'match'
       });
       st.exam = Object.assign(defaultExamOptions(), o);
+      delete st.exam.lans;
       st.checklist = {};
       st.ui.selectedRouterId = rid('edge');
       st.ui.selectedRoutingRouterId = rid('edge');
@@ -9219,10 +9306,9 @@ line vty 0 4
         m.lan.dhcpMode = 'central';
         m.lan.dhcpTargetRouterId = 'r_edge';
         m.lan.ipv6Mode = l.v6;
-        m.lan.pcs = l.pcs.map(name => {
-          pcIds[name] = uid('pc');
-          return { id: pcIds[name], name, ip: '' };
-        });
+        // New ids: the old project is gone. ACL (a) and (b) default to the same seats as the PDF, whatever the PCs are called
+        setExamPcs(m.lan, ((o.lans || {})[l.key] || examLanSpec(l, false)).pcs.map(p => ({ id: '', name: p.name, fixed: p.fixed })));
+        pcIds[l.key] = lanPcs(m.lan).slice(0, l.pcs.length).map(p => p.id);
       });
       appState.links.forEach(lk => {
         const key = String(lk.vlsmReqId || '').replace(/^v_/, '');
@@ -9234,8 +9320,8 @@ line vty 0 4
         const L = k => (lanOf(k) || { lan: {} }).lan.id;
         appState.exam = Object.assign(appState.exam || {}, {
           acl: {
-            telnetPcIds: ['PC0', 'PC2', 'PC4'].map(n => pcIds[n]).filter(Boolean),
-            sshPcIds: ['PC8', 'PC9'].map(n => pcIds[n]).filter(Boolean),
+            telnetPcIds: ['reg', 'fin', 'lab'].flatMap(k => pcIds[k] || []),
+            sshPcIds: (pcIds.dt || []).slice(),
             sshTargets: ['r_edge', ...(isp ? ['r_isp'] : [])],
             denies: [
               { fromLanId: L('lab'), toLanId: L('reg'), replies: true, label: 'c' },
@@ -9304,10 +9390,24 @@ line vty 0 4
             <button type="button" class="btn btn-sm" id="exToggle" aria-expanded="${open}">${open ? 'Hide' : 'Show exam setup'}</button>
           </div>
           <div class="exam-body" ${open ? '' : 'hidden'}>
-            <fieldset class="exam-set">
-              <legend>1 · Hosts per LAN (given on the day)</legend>
+            <fieldset class="exam-set exam-lans">
+              <legend>1 · LANs and PCs (given on the day)</legend>
+              <div class="text-muted" style="font-size:14px;">Type the names from your paper, then <b>${upd ? 'Update this project' : 'Build the exam network'}</b>. Fixed IP: a PC named in ACL (a) or (b). DHCP: every other PC. A new Fixed IP PC shows up in the ACL boxes below after the update.</div>
               <div class="exam-hosts">
-                ${EXAM_LANS.map(l => { const gone = upd && !appState.addressing.vlsmReqs.some(r => r.id === `v_${l.key}`); return `<div class="field-group"><label class="field-label" for="exH_${l.key}">${escapeHtml(l.name)} <span class="text-muted">(${gone ? 'removed from this project' : l.hint})</span></label><input type="text" id="exH_${l.key}" class="mono" inputmode="numeric" value="${escapeHtml(o.hosts[l.key])}" ${gone ? 'disabled' : ''} /></div>`; }).join('')}
+                ${EXAM_LANS.map(l => {
+                  const gone = upd && !appState.addressing.vlsmReqs.some(r => r.id === `v_${l.key}`);
+                  const noLan = upd && !examLan(l.key);
+                  const sp = examLanSpec(l, upd);
+                  const owner = upd ? (getAllLans().find(x => x.lan.vlsmReqId === `v_${l.key}`) || {}).router : { hostname: { r1: 'R1', main: 'Main', r2: 'R2', r3: 'R3' }[l.router] };
+                  return `<div class="exam-lan" data-key="${l.key}">
+                    <div class="exam-lan-top">
+                      <div class="field-group"><label class="field-label" for="exN_${l.key}">LAN on ${escapeHtml(owner ? owner.hostname : 'no router')}${gone ? ' (removed)' : ''}</label><input type="text" id="exN_${l.key}" value="${escapeHtml(sp.name)}" ${gone ? 'disabled' : ''} /></div>
+                      <div class="field-group"><label class="field-label" for="exH_${l.key}">Hosts</label><input type="text" id="exH_${l.key}" class="mono" inputmode="numeric" value="${escapeHtml(o.hosts[l.key])}" ${gone ? 'disabled' : ''} /></div>
+                    </div>
+                    <div class="exam-pcs">${noLan ? '' : sp.pcs.map(examPcRowHtml).join('')}</div>
+                    ${noLan ? '' : '<button type="button" class="btn btn-sm ex-pcadd">+ Add PC</button>'}
+                  </div>`;
+                }).join('')}
               </div>
             </fieldset>
             <fieldset class="exam-set">
@@ -9330,8 +9430,12 @@ line vty 0 4
                 <div class="field-group"><label class="field-label" for="exPwd">Exam password</label><input type="text" id="exPwd" class="mono" value="${escapeHtml(o.password)}" /></div>
                 <div class="field-group"><label class="field-label" for="exUser">SSH username</label><input type="text" id="exUser" class="mono" value="${escapeHtml(o.sshUser)}" /></div>
               </div>
-              <div class="text-muted" style="font-size:13.5px;">Telnet on <span class="mono">line vty 0 4</span> uses the password; SSH on <span class="mono">line vty 5 15</span> uses the username and password.</div>
-              <label class="checkbox-row" style="margin-top:6px;"><input type="checkbox" id="exAcls" ${o.acls ? 'checked' : ''} /><span>${upd ? 'Exam ACLs (a) to (d), as set below' : 'Add the ACLs (a) to (d) and PCs PC0, PC2, PC4, PC8, PC9 with fixed IPs'}</span></label>
+              <div class="text-muted" style="font-size:13.5px;">Telnet on <span class="mono">line vty 0 4</span> uses the password; SSH on <span class="mono">line vty 5 15</span> uses the login picked here. SSH always sends a username, so the PC asks for one or you give it with <span class="mono">ssh -l</span>.</div>
+              <div class="field-group" style="margin-top:6px;"><label class="field-label" for="exSshLogin">SSH login</label><select id="exSshLogin">
+                <option value="local" ${o.sshLogin !== 'line' ? 'selected' : ''}>login local (username and secret), safest</option>
+                <option value="line" ${o.sshLogin === 'line' ? 'selected' : ''}>login (line password, any username): test it on the real router</option>
+              </select></div>
+              <label class="checkbox-row" style="margin-top:6px;"><input type="checkbox" id="exAcls" ${o.acls ? 'checked' : ''} /><span>${upd ? 'Exam ACLs (a) to (d), as set below' : 'Add the ACLs (a) to (d) and the PCs they name with fixed IPs'}</span></label>
             </fieldset>
             ${upd ? `<fieldset class="exam-set" id="exAclBox" ${o.acls ? '' : 'hidden'}>
               <legend>4 · ACL statements</legend>
@@ -9403,6 +9507,7 @@ line vty 0 4
         if (!scenarioMatches(o.scenario)) o.scenario = 'custom';
         o.password = appState.initConfig.vtyPwd || o.password;
         o.sshUser = appState.initConfig.sshUser || o.sshUser;
+        o.sshLogin = appState.initConfig.sshLogin;
         o.v6routing = appState.initConfig.ipv6Routing;
         const spec = examAclSpec();
         spec.telnetPcIds = spec.telnetPcIds.filter(id => findPc(id));
@@ -9421,14 +9526,32 @@ line vty 0 4
       };
       const val = id => dlg.querySelector(`#${id}`).value.trim();
       const ticked = cls => [...dlg.querySelectorAll(`.${cls}:checked`)].map(x => x.value);
+      const cleanName = t => String(t).replace(/[<>"'&`]/g, '').trim();
+      const readPcs = key => [...dlg.querySelectorAll(`.exam-lan[data-key="${key}"] .exam-pc`)].map(x => ({
+        id: x.dataset.pcid, name: cleanName(x.querySelector('.ex-pcname').value), fixed: x.querySelector('.ex-pcmode').value === 'fixed'
+      }));
+      dlg.querySelectorAll('.exam-lan').forEach(box => box.addEventListener('click', e => {
+        if (e.target.closest('.ex-pcdel')) {
+          e.target.closest('.exam-pc').remove();
+          markDirty();
+        } else if (e.target.closest('.ex-pcadd')) {
+          const used = new Set([...dlg.querySelectorAll('.ex-pcname')].map(x => x.value.trim().toLowerCase()));
+          let n = 0;
+          while (used.has(`pc${n}`)) n++;
+          box.querySelector('.exam-pcs').insertAdjacentHTML('beforeend', examPcRowHtml({ id: '', name: `PC${n}`, fixed: false }));
+          box.querySelector('.exam-pc:last-child .ex-pcname').select();
+          markDirty();
+        }
+      }));
       const readDenies = () => [...dlg.querySelectorAll('.exam-deny')].map(row => ({
         fromLanId: row.querySelector('.ex-dfrom').value, toLanId: row.querySelector('.ex-dto').value,
         replies: row.querySelector('.ex-drep').checked, label: row.dataset.label || ''
       }));
       const read = () => ({
         scenario: val('exScenario'), ispIf: val('exIspIf'), v6routing: val('exV6'),
-        password: val('exPwd'), sshUser: val('exUser'), acls: dlg.querySelector('#exAcls').checked,
+        password: val('exPwd'), sshUser: val('exUser'), sshLogin: val('exSshLogin'), acls: dlg.querySelector('#exAcls').checked,
         hosts: Object.fromEntries(EXAM_LANS.map(l => [l.key, val(`exH_${l.key}`)])),
+        lans: Object.fromEntries(EXAM_LANS.map(l => [l.key, { name: cleanName(val(`exN_${l.key}`)), pcs: readPcs(l.key) }])),
         ...(mode === 'update' ? { acl: { telnetPcIds: ticked('ex-telnet'), sshPcIds: ticked('ex-ssh'), sshTargets: ticked('ex-sshr'), denies: readDenies() } } : {})
       });
       const wireDenies = () => {
@@ -9484,7 +9607,18 @@ line vty 0 4
         const cur = read();
         const err = dlg.querySelector('#exErr');
         const live = l => !dlg.querySelector(`#exH_${l.key}`).disabled;
-        const bad = !currentAddressBase() ? 'Fix the IPv4 base network first (Planner tab, IPv4 Base Network).'
+        const lanVals = EXAM_LANS.filter(live).map(l => cur.lans[l.key]);
+        const pcVals = lanVals.flatMap(x => x.pcs);
+        const dup = list => list.find((x, i) => list.findIndex(y => y.toLowerCase() === x.toLowerCase()) !== i);
+        const fixedIds = new Set(pcVals.filter(p => p.fixed).map(p => p.id));
+        const shown = new Set(EXAM_LANS.flatMap(l => examLanSpec(l, mode === 'update').pcs.map(p => p.id)));
+        const lost = cur.acl && cur.acls ? [...cur.acl.telnetPcIds, ...cur.acl.sshPcIds].find(id => shown.has(id) && !fixedIds.has(id)) : '';
+        const nameBad = lanVals.some(x => !x.name) ? 'Every LAN needs a name.'
+          : pcVals.some(p => !p.name) ? 'Every PC needs a name.'
+          : dup(lanVals.map(x => x.name)) ? 'Two LANs have the same name.'
+          : dup(pcVals.map(p => p.name)) ? `Two PCs are called ${dup(pcVals.map(p => p.name))}.`
+          : lost ? `${(findPc(lost) || {}).name || 'A PC'} is ticked in ACL (a) or (b), so it needs a fixed IP. Untick it there first.` : '';
+        const bad = nameBad ? nameBad : !currentAddressBase() ? 'Fix the IPv4 base network first (Planner tab, IPv4 Base Network).'
           : EXAM_LANS.some(l => live(l) && (!/^\d+$/.test(cur.hosts[l.key]) || Number(cur.hosts[l.key]) < 1 || Number(cur.hosts[l.key]) > 2000)) ? 'Each LAN needs a host count from 1 to 2000.'
           : !cur.password ? 'Type the exam password.'
           : cur.acl && cur.acls && cur.acl.denies.some(d => d.fromLanId === d.toLanId) ? 'A denied pair needs two different LANs.' : '';
@@ -9593,7 +9727,7 @@ line vty 0 4
           })),
           {
             id: 'A-login', title: 'Test both logins from a PC',
-            detail: `${telnet && ic.vtyMode !== 'ssh' ? `Telnet from ${escapeHtml(telnet.who)} to ${escapeHtml(host(telnet.router))}: it asks for the password. ` : ''}${ssh && sshOn(ic) ? `SSH from ${escapeHtml(ssh.who)} to ${escapeHtml(host(ssh.router))}: it asks for the username's password. ` : ''}Do this before the login ACLs go on, then again after.`,
+            detail: `${telnet && ic.vtyMode !== 'ssh' ? `Telnet from ${escapeHtml(telnet.who)} to ${escapeHtml(host(telnet.router))}: it asks for the password. ` : ''}${ssh && sshOn(ic) ? `SSH from ${escapeHtml(ssh.who)} to ${escapeHtml(host(ssh.router))}: ${ic.vtyMode === 'split' && ic.sshLogin === 'line' ? 'type any username, then the line password' : "it asks for the username's password"}. ` : ''}Do this before the login ACLs go on, then again after.`,
             pc: loginCmds
           }
         ]
@@ -9995,7 +10129,7 @@ line vty 0 4
         edge(node[r.id], sw, 'endArrow=none;html=1;strokeWidth=2;strokeColor=#0a5fae;',
           [{ text: portText(lan.iface, lan.gatewayIp, lan.cidr, lan.ipv6Ip), at: -0.35, dx: 0 }]);
         const pcs = lanPcs(lan).map(pc => ({ name: String(pc.name || 'PC'), ip: pcIp(lan, pc), fixed: true }));
-        pcs.push({ name: 'Other PCs', ip: lan.dhcpMode === 'none' ? 'static' : 'DHCP', fixed: false });
+        (lanDhcpPcs(lan).length ? lanDhcpPcs(lan).map(p => p.name) : ['Other PCs']).forEach(name => pcs.push({ name, ip: lan.dhcpMode === 'none' ? 'static' : 'DHCP', fixed: false }));
         const pw = 118, gap = 12;
         const total = pcs.length * pw + (pcs.length - 1) * gap;
         pcs.forEach((pc, i) => {
