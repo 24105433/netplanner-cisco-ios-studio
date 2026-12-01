@@ -1900,7 +1900,7 @@ line vty 0 4
               </tbody>
             </table>
           </div>
-          <p class="doc-note">IPv6 ACLs are not generated here. Syntax for reference: <code>ipv6 access-list NAME</code>, <code>deny ipv6 2001:db8:1::/64 any</code>, then <code>ipv6 traffic-filter NAME in</code> on the interface.</p>
+          <p class="doc-note">IPv6 ACLs are written from the same rules when "IPv6 too" is ticked (LAN to LAN blocks of all traffic, and logins). To type one yourself: <code>ipv6 access-list NAME</code>, <code>deny ipv6 2001:db8:1::/64 any</code>, then <code>ipv6 traffic-filter NAME in</code> on the interface.</p>
         </div>
       </div>
     </div>
@@ -4326,6 +4326,7 @@ line vty 0 4
       const s = appState.security;
       if (s.mode !== 'standard') s.mode = 'extended';          // type for NEW rules
       if (s.permitRest === undefined) s.permitRest = true;
+      if (s.ipv6Acls === undefined) s.ipv6Acls = !!appState.exam; // IPv6 copies of the LAN blocks and logins
       if (s.loginHoles === undefined) s.loginHoles = true; // login exceptions above LAN blocks
       if (s.naming !== 'named') s.naming = 'numbered';          // automatic IDs: 100 / 10 or EXT_G0_0_IN
       if (!s.aclIds || typeof s.aclIds !== 'object') s.aclIds = {}; // typed ACL numbers/names, by port
@@ -4575,6 +4576,42 @@ line vty 0 4
         g.removeLine, ...g.lines,
         `interface ${g.iface}`, ` ip access-group ${g.id} ${g.direction}`, ' exit'
       ];
+    }
+
+    /**
+     * IPv6 twin of the ACLs on one router: each "deny LAN to LAN, all traffic" on the source LAN's port (in), and no
+     * IPv6 logins where a login ACL exists (PCs make their own IPv6 addresses, so there is none to permit).
+     */
+    function ipv6AclCli(router, comp) {
+      const sec = getSecurity();
+      if (!sec.ipv6Acls || !appState.initConfig.dualStack) return [];
+      const out = [];
+      const names = new Set();
+      const net6 = id => (getAllLans().find(x => x.lan.id === id) || { lan: {} }).lan.ipv6Prefix || '';
+      router.lans.forEach(lan => {
+        if (!lan.ipv6Prefix) return;
+        const denies = sec.rules.filter(x => x.action === 'deny' && x.srcType === 'lan' && x.srcLanId === lan.id
+          && x.dstType === 'lan' && x.dstLanId !== lan.id && (x.service === 'ip' || x.aclType === 'standard') && net6(x.dstLanId));
+        if (!denies.length) return;
+        const base = `V6-${(String(lan.name).toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'LAN').slice(0, 24)}`;
+        let name = base;
+        for (let n = 2; names.has(name); n++) name = `${base}-${n}`;
+        names.add(name);
+        out.push(`! IPv6 ACL ${name} on ${lan.iface} in: ${sanitizeHostname(router.hostname)}, the same LAN blocks for IPv6`,
+          `interface ${lan.iface}`, ` no ipv6 traffic-filter ${name} in`, ' exit',
+          `no ipv6 access-list ${name}`, `ipv6 access-list ${name}`);
+        denies.filter(x => x.allowReplies && x.aclType !== 'standard').forEach(x =>
+          out.push(` permit icmp any ${net6(x.dstLanId)} echo-reply`, ` permit tcp any ${net6(x.dstLanId)} established`));
+        denies.forEach(x => out.push(` deny ipv6 any ${net6(x.dstLanId)}`));
+        out.push(' permit ipv6 any any', ' exit', `interface ${lan.iface}`, ` ipv6 traffic-filter ${name} in`, ' exit');
+      });
+      const vtys = Object.values(comp.vty).filter(v => v.routerId === router.id);
+      if (vtys.length) {
+        out.push('! IPv6 logins: none (Telnet and SSH use the IPv4 address, where the login ACL checks the PC)',
+          'no ipv6 access-list V6-NOLOGIN', 'ipv6 access-list V6-NOLOGIN', ' deny ipv6 any any', ' exit');
+        vtys.forEach(v => out.push(`line vty ${v.range}`, ' ipv6 access-class V6-NOLOGIN in', ' exit'));
+      }
+      return out;
     }
 
     function aclWhereText(g) {
@@ -5302,7 +5339,11 @@ line vty 0 4
       // Exam checklist ticks and the preset's answers (older projects have neither)
       if (!appState.checklist || typeof appState.checklist !== 'object' || Array.isArray(appState.checklist)) appState.checklist = {};
       if (appState.exam && typeof appState.exam !== 'object') appState.exam = null;
-      if (appState.exam) appState.exam = Object.assign(defaultExamOptions(), appState.exam);
+      if (appState.exam) {
+        appState.exam = Object.assign(defaultExamOptions(), appState.exam);
+        examSimIsp(!appState.exam.simIsp); // once: if you delete it, it stays deleted
+        appState.exam.simIsp = true;
+      }
       if (appState.exam && appState.exam.acl) {
         const acl = appState.exam.acl;
         if (typeof acl !== 'object') delete appState.exam.acl;
@@ -5836,6 +5877,9 @@ line vty 0 4
         if (ic.vtyMode === 'none') note(`The login ACL ${myVty.id} does nothing while remote access is off (transport input none).`);
       });
 
+      const acl6 = ipv6AclCli(router, sec);
+      acl6.forEach(l => acls.push(l));
+
       // ---- SECTION 6: SAVE ----
       // IOS asks "Destination filename [startup-config]?": the Copy buttons send an extra Enter for it
       const save = [];
@@ -5868,6 +5912,7 @@ line vty 0 4
       if (myV6Pools.some(x => x.lan.ipv6Mode === 'stateful')) verify.push(`show ipv6 dhcp binding`);
       plan.myLinks.filter(m => isSerialIf(m.myIf)).forEach(m => verify.push(`show controllers ${m.myIf}`));
       if (myGroups.length || myVtys.length) verify.push(`show access-lists`);
+      if (acl6.length) verify.push(`show ipv6 access-list`);
       if (ssh) verify.push(`show ip ssh`);
       if (ic.vtyMode !== 'none') verify.push(`show running-config | section line vty`);
       // Pings: each neighbour across a WAN link, then the gateway of every other LAN
@@ -5911,7 +5956,7 @@ line vty 0 4
       'ip helper-address', 'ip route', 'ipv6 route', 'router rip', 'router ospf', 'router eigrp', 'ipv6 router rip',
       'ipv6 router ospf', 'ipv6 router eigrp', 'ipv6 rip', 'ipv6 ospf', 'ipv6 eigrp', 'router-id', 'eigrp router-id',
       'redistribute', 'default-information originate', 'access-list', 'no access-list',
-      'ip access-list', 'ip access-group', 'no ip access-group', 'access-class', 'line console', 'line vty', 'banner motd',
+      'ip access-list', 'ip access-group', 'no ip access-group', 'access-class', 'ipv6 access-list', 'no ipv6 access-list', 'ipv6 traffic-filter', 'no ipv6 traffic-filter', 'ipv6 access-class', 'line console', 'line vty', 'banner motd',
       'crypto key', 'ip ssh version', 'ip domain-name', 'username', 'transport input', 'clock rate', 'no shutdown',
       'copy running-config startup-config', 'end', 'ipv6 unicast-routing', 'show', 'ping'
     ].sort((a, b) => b.length - a.length);
@@ -8036,6 +8081,10 @@ line vty 0 4
                 <span>End every ACL with <span class="mono">permit any</span> / <span class="mono">permit ip any any</span> (allow everything else)</span>
               </label>
               <label class="checkbox-row" style="font-size:14.5px;">
+                <input type="checkbox" id="aclV6" ${sec.ipv6Acls ? 'checked' : ''} />
+                <span>IPv6 too: the same LAN to LAN blocks as <span class="mono">ipv6 access-list</span> and no IPv6 logins. They are in Configure &amp; CLI (ACLs part) and in Copy all; the packet tester checks IPv4 only.</span>
+              </label>
+              <label class="checkbox-row" style="font-size:14.5px;">
                 <input type="checkbox" id="aclLoginHoles" ${sec.loginHoles !== false ? 'checked' : ''} />
                 <span>Login exceptions: when a login rule allows a PC into a router, let that PC reach the router's own IPs through LAN blocks (<span class="mono">permit tcp host PC host router eq 23</span>)</span>
               </label>
@@ -8269,6 +8318,10 @@ line vty 0 4
         sec.naming = btn.dataset.naming;
         rerender();
       }));
+      document.getElementById('aclV6').addEventListener('change', e => {
+        sec.ipv6Acls = e.target.checked;
+        rerender();
+      });
       document.getElementById('aclPermitRest').addEventListener('change', e => {
         sec.permitRest = e.target.checked;
         rerender();
@@ -8421,6 +8474,7 @@ line vty 0 4
           lines.push(`! ACL ${g.id} (${g.type}) ${aclWhereText(g)}`);
           aclGroupCli(g).forEach(l => lines.push(l));
         });
+        if (r) ipv6AclCli(r, c).forEach(l => lines.push(l));
         lines.push('end');
         copyTextToClipboard(`${lines.join('\n')}\n`, `All ACLs for ${sanitizeHostname(r ? r.hostname : '')} copied`);
       }));
@@ -9102,6 +9156,17 @@ line vty 0 4
       };
     }
 
+    const SIM_ISP_LO = 'lo_simisp';
+    /** Neither paper draws an ISP: Edge's Loopback0 stands in for it, unless the exam has a real ISP router (S2). */
+    function examSimIsp(add) {
+      const edge = getRouterById('r_edge');
+      if (!edge) return;
+      if (getRouterById('r_isp')) edge.loopbacks = edge.loopbacks.filter(l => l.id !== SIM_ISP_LO);
+      else if (add && !routerLoopbacks(edge).some(l => l.name === 'lo0')) {
+        edge.loopbacks.push({ id: SIM_ISP_LO, name: 'lo0', ip: '8.8.8.8/32', ipv6: '2001:4860:4860::8888/128' });
+      }
+    }
+
     /** ISP routing and Edge's default route, once the Edge-ISP link exists (or not). */
     function examWireIsp() {
       const isp = getRouterById('r_isp');
@@ -9285,6 +9350,7 @@ line vty 0 4
         const hasIsp = !!getRouterById('r_isp');
         if (sc.isp && !hasIsp) {
           appState.routers.push(examIspRouter());
+          examSimIsp(false);
           a.vlsmReqs.push({ id: 'v_edgeisp', type: 'wan', name: 'WAN Edge-ISP', hosts: 2, routerId: 'r_edge', iface: o.ispIf || 's0/0/0', r2Id: 'r_isp', r2If: 's0/0/0' });
           if (o.acl && !o.acl.sshTargets.includes('r_isp')) o.acl.sshTargets.push('r_isp');
           changes.push('ISP router added');
@@ -9296,6 +9362,7 @@ line vty 0 4
             if (r.dstRouterId === 'r_isp') r.dstRouterId = r.dstRouterIds[0] || '';
           });
           if (o.acl) o.acl.sshTargets = o.acl.sshTargets.filter(id => id !== 'r_isp');
+          examSimIsp(true);
           changes.push('ISP router removed');
         }
       }
@@ -10009,7 +10076,7 @@ line vty 0 4
               id: `F-${r.id}`, title: `${host(r)}: paste the ACLs part (ACL ${ids.join(', ')})`,
               detail: 'Only after every ping, DHCP and login test passes.',
               open: checklistOpenBtn(r.id, 'acls', 'ACLs'),
-              cmds: ['show access-lists', 'show running-config | section line vty']
+              cmds: ['show access-lists', ...(ipv6AclCli(r, comp).length ? ['show ipv6 access-list'] : []), 'show running-config | section line vty']
             };
           }),
           {
